@@ -42,8 +42,22 @@ def render_handover(sheet: HandoverSheet) -> str:
     if rows:
         evidence = ('<table><thead><tr><th>报到序号</th><th>原号</th><th>车辆</th>'
                     f'<th>通道</th><th>实走</th></tr></thead><tbody>{rows}</tbody></table>')
+    clearance_html = ''
+    if sheet.clearance:
+        basis_rows = ''.join(
+            f'<tr><td>{text(item.a_ticket)}</td><td>{text(item.b_ticket)}</td>'
+            f'<td>{text(item.clear_event)}</td><td>{text(item.waive_event)}</td></tr>'
+            for item in sheet.clearance
+        )
+        clearance_html = (
+            '<h2>实际采用的提前放行依据</h2>'
+            '<table data-clearance-basis><thead><tr><th>A 原单</th><th>B 原单</th>'
+            '<th>实清口事件</th><th>放弃折返事件</th></tr></thead>'
+            f'<tbody>{basis_rows}</tbody></table>'
+            '<p>仅列条件成立并实际用于正式提前放行的依据；未用于放行的事实不入此表。</p>'
+        )
     original = link('/handover', '按原号重领', number=sheet.number)
     floor = link('/publish', f'定版 {sheet.revision}', revision=sheet.revision)
     return (f'<h1>固定清单 {text(sheet.number)}</h1><p>批次 {sheet.batch} · {floor}</p>'
             f'{position_table(dict(sheet.positions), dict(sheet.goals))}'
-            f'<h2>实走出处</h2>{evidence}<p>{original}</p>')
+            f'<h2>实走出处</h2>{evidence}{clearance_html}<p>{original}</p>')

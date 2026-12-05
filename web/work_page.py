@@ -7,12 +7,23 @@ from web.preview_page import hidden, link, text
 _OUTCOMES = {'pending': '已领待结清', 'arrived': '已到位', 'released': '已放弃'}
 
 
+_ISSUE_STATE_LABELS = {
+    'waiting': '等待：现场清口条件尚未满足，本申请没有执行资格。',
+    'pending_check': '待核：无法核明是否已经放行，本申请没有执行资格，请稍后同参重试或到现场查回。',
+    'granted': '已放行：原单已登记，可按原单执行。',
+}
+
+
 def render_issue_result(decision: IssueDecision, batch: int, side: str, car: str) -> str:
     if decision.ticket is not None:
         return render_ticket(decision.ticket, side)
     retry = link('/preview', '回到试走选择', batch=batch, side=side, car=car)
-    return (f'<h1>未发正式原单</h1><p role="status" data-code="{text(decision.code)}">'
-            f'{text(decision.message)}</p><p>{retry}</p>')
+    state_attr = f' data-state="{text(decision.state)}"' if decision.state else ''
+    state_note = ''
+    if decision.state in _ISSUE_STATE_LABELS:
+        state_note = f'<p data-issue-state="{text(decision.state)}">{text(_ISSUE_STATE_LABELS[decision.state])}</p>'
+    return (f'<h1>未发正式原单</h1><p role="status" data-code="{text(decision.code)}"{state_attr}>'
+            f'{text(decision.message)}</p>{state_note}<p>{retry}</p>')
 
 
 def render_ticket(ticket: IssuedMove, side: str) -> str:

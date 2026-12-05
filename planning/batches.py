@@ -2,6 +2,7 @@ import json
 import sqlite3
 from dataclasses import asdict, dataclass
 
+from clearance.trial import ClearancePlan
 from layout.publication import get_published_floor
 from layout.validation import valid_name
 
@@ -25,6 +26,7 @@ class Batch:
     revision: int
     cars: tuple[CarAssignment, ...]
     closed: bool = False
+    clearance: ClearancePlan | None = None
 
     @property
     def starts(self) -> dict[str, str]:
@@ -41,37 +43,50 @@ def init_batch_schema(db: sqlite3.Connection) -> None:
             number INTEGER PRIMARY KEY,
             revision INTEGER NOT NULL REFERENCES floor_revisions(revision),
             cars TEXT NOT NULL,
-            closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1))
+            closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1)),
+            clearance TEXT
         )
     ''')
+    columns = {row[1] for row in db.execute('PRAGMA table_info(batches)')}
+    if 'clearance' not in columns:
+        db.execute('ALTER TABLE batches ADD COLUMN clearance TEXT')
 
 
 class BatchStore:
     def __init__(self, db: sqlite3.Connection):
         self.db = db
 
-    def insert(self, revision: int, cars: tuple[CarAssignment, ...]) -> Batch:
+    def insert(self, revision: int, cars: tuple[CarAssignment, ...],
+               clearance: ClearancePlan | None = None) -> Batch:
         snapshot = json.dumps([asdict(item) for item in cars], ensure_ascii=False)
+        clearance_text = (json.dumps(asdict(clearance), ensure_ascii=False)
+                          if clearance is not None else None)
         cursor = self.db.execute(
-            'INSERT INTO batches(revision, cars) VALUES (?, ?)', (revision, snapshot),
+            'INSERT INTO batches(revision, cars, clearance) VALUES (?, ?, ?)',
+            (revision, snapshot, clearance_text),
         )
-        return Batch(cursor.lastrowid, revision, cars)
+        return Batch(cursor.lastrowid, revision, cars, False, clearance)
 
     def get_batch(self, number: int) -> Batch:
         row = self.db.execute(
-            'SELECT number, revision, cars, closed FROM batches WHERE number = ?', (number,),
+            'SELECT number, revision, cars, closed, clearance FROM batches WHERE number = ?',
+            (number,),
         ).fetchone()
         if row is None:
             raise BatchError(f'查无批次 {number}。', 'unknown_batch')
-        batch_id, revision, snapshot, closed = row
+        batch_id, revision, snapshot, closed, clearance_text = row
         cars = tuple(CarAssignment(**item) for item in json.loads(snapshot))
-        return Batch(batch_id, revision, cars, bool(closed))
+        clearance = None
+        if clearance_text:
+            clearance = ClearancePlan(**json.loads(clearance_text))
+        return Batch(batch_id, revision, cars, bool(closed), clearance)
 
     def mark_closed(self, number: int) -> None:
         self.db.execute('UPDATE batches SET closed = 1 WHERE number = ?', (number,))
 
 
-def open_batch(db: sqlite3.Connection, revision: int, registrations) -> Batch:
+def open_batch(db: sqlite3.Connection, revision: int, registrations,
+               clearance: ClearancePlan | None = None) -> Batch:
     """Register the batch in the caller's transaction that initializes positions."""
     if not db.in_transaction:
         raise RuntimeError('Opening a batch requires a transaction for initial positions.')
@@ -100,4 +115,5 @@ def open_batch(db: sqlite3.Connection, revision: int, registrations) -> Batch:
         starts.add(car.start)
         goals.add(car.goal)
         cars.append(car)
-    return BatchStore(db).insert(revision, tuple(sorted(cars, key=lambda car: car.car)))
+    return BatchStore(db).insert(revision, tuple(sorted(cars, key=lambda car: car.car)),
+                                 clearance)

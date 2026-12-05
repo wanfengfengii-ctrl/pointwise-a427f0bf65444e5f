@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from clearance.store import init_clearance_schema
 from closeout.ledger import init_sheet_schema
 from dispatch.positions import init_position_schema
 from dispatch.register import init_register_schema
@@ -32,6 +33,7 @@ def init_workspace(database) -> None:
         init_position_schema(db)
         init_register_schema(db)
         init_sheet_schema(db)
+        init_clearance_schema(db)
 
 
 def _form_fields(encoded: str) -> dict:
@@ -70,7 +72,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 body = self._read_body(content_type)
                 request = WebRequest(self.command, parsed.path, request.query, body, wants_json)
             with closing(_connect(self.server.database)) as db:
-                response = WorkshopRequests(db).handle(request)
+                response = WorkshopRequests(
+                    db, role=getattr(self.server, 'role', 'hall'),
+                    field_url=getattr(self.server, 'field_url', None),
+                ).handle(request)
         except (ValueError, UnicodeError) as error:
             message = str(error) if isinstance(error, WebInputError) else '请求格式无效。'
             response = error_response(request, 400, 'bad_request', message)
@@ -109,14 +114,17 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
 
 class WorkbenchServer(ThreadingHTTPServer):
-    def __init__(self, database, port: int):
+    def __init__(self, database, port: int, role: str = 'hall', field_url: str | None = None):
         self.database = database
+        self.role = role
+        self.field_url = field_url
         super().__init__(('127.0.0.1', port), WorkbenchHandler)
 
 
-def serve(database, port: int = 8000) -> WorkbenchServer:
+def serve(database, port: int = 8000, role: str = 'hall',
+          field_url: str | None = None) -> WorkbenchServer:
     init_workspace(database)
-    return WorkbenchServer(database, port)
+    return WorkbenchServer(database, port, role=role, field_url=field_url)
 
 
 def _demo_request(base, path, *, data=None, query=None, expected_status=200, html=False):
@@ -174,6 +182,121 @@ def _demo_flow(base: str, sample: dict) -> None:
     print('POINTWISE_SCENARIO ' + json.dumps(event, ensure_ascii=False, sort_keys=True))
 
 
+def _demo_clearance() -> None:
+    """展示清口试办：等待 → 现场清口/放弃折返 → B 提前放行 → 实到顺序与依据分列。"""
+    floor = {
+        'bays': ['a', 'b', 'g', 'h'],
+        'areas': ['P'],
+        'lanes': [
+            {'id': 'A-P', 'source': 'a', 'destination': 'g', 'areas': ['P'], 'cars': ['A']},
+            {'id': 'B-P', 'source': 'b', 'destination': 'h', 'areas': ['P'], 'cars': ['B']},
+        ],
+    }
+    cars = [{'car': 'A', 'start': 'a', 'goal': 'g'}, {'car': 'B', 'start': 'b', 'goal': 'h'}]
+    trial = {'a_lane': 'A-P', 'b_lane': 'B-P'}
+    with TemporaryDirectory(prefix='clearance-demo-') as directory:
+        root = Path(directory)
+        field_server = serve(root / 'field.sqlite3', 0, role='field')
+        field_worker = Thread(target=field_server.serve_forever, kwargs={'poll_interval': 0.05})
+        field_worker.start()
+        field_base = f'http://127.0.0.1:{field_server.server_port}'
+        hall_server = serve(root / 'hall.sqlite3', 0, role='hall', field_url=field_base)
+        hall_worker = Thread(target=hall_server.serve_forever, kwargs={'poll_interval': 0.05})
+        hall_worker.start()
+        hall_base = f'http://127.0.0.1:{hall_server.server_port}'
+        try:
+            revision = _demo_request(hall_base, '/publish', data={'floor': floor},
+                                     expected_status=201)['revision']
+            batch = _demo_request(hall_base, '/open',
+                                  data={'revision': revision, 'cars': cars, 'clearance': trial},
+                                  expected_status=201)['batch']
+            _demo_request(hall_base, '/issue',
+                          data={'batch': batch, 'car': 'A', 'lane': 'A-P', 'ticket': 'a1'},
+                          expected_status=201)
+            waiting = _demo_request(hall_base, '/issue',
+                                    data={'batch': batch, 'car': 'B', 'lane': 'B-P',
+                                          'ticket': 'demo-b-wait'}, expected_status=409)
+            _demo_request(field_base, '/clearance',
+                          data={'batch': batch, 'ticket': 'a1', 'event': 'c1', 'action': 'clear'},
+                          expected_status=201)
+            _demo_request(field_base, '/clearance',
+                          data={'batch': batch, 'ticket': 'a1', 'event': 'w1', 'action': 'waive'},
+                          expected_status=201)
+            granted = _demo_request(hall_base, '/issue',
+                                    data={'batch': batch, 'car': 'B', 'lane': 'B-P', 'ticket': 'b1'},
+                                    expected_status=201)
+            workspace = _demo_request(hall_base, '/open', query={'batch': batch})
+            passage = _demo_request(field_base, '/passage', query={'batch': batch, 'ticket': 'b1'})
+            passage_page = _demo_request(field_base, '/passage',
+                                         query={'batch': batch, 'ticket': 'b1'}, html=True)
+            b_arrival = _demo_request(hall_base, '/arrive',
+                                      data={'ticket': 'b1', 'outcome': 'arrived'})
+            settled_passage = _demo_request(field_base, '/passage',
+                                            query={'batch': batch, 'ticket': 'b1'})
+            settled_page = _demo_request(field_base, '/passage',
+                                         query={'batch': batch, 'ticket': 'b1'}, html=True)
+            early_close = _demo_request(hall_base, '/close', data={'batch': batch},
+                                        expected_status=409)
+            a_arrival = _demo_request(hall_base, '/arrive',
+                                      data={'ticket': 'a1', 'outcome': 'arrived'})
+            sheet = _demo_request(hall_base, '/close', data={'batch': batch},
+                                  expected_status=201)['sheet']
+            fetched = _demo_request(hall_base, '/handover', query={'number': sheet['number']})['sheet']
+            actual = {
+                'waiting_state': waiting.get('state'),
+                'granted_state': granted.get('state'),
+                'granted_ticket': granted['ticket']['number'],
+                'early_positions': workspace['positions'],
+                'early_pending': workspace['pending'],
+                'early_arrival_count': workspace['arrival_count'],
+                'field_passage_state': passage['state'],
+                'field_step': passage['ticket']['step'],
+                'page_shows_step': 'B-P' in passage_page and 'b1' in passage_page,
+                'b_seq': b_arrival['ticket']['arrival_seq'],
+                'settled_passage_outcome': settled_passage['ticket']['outcome'],
+                'settled_page_only_outcome': ('data-outcome="arrived"' in settled_page
+                                              and 'B-P' not in settled_page),
+                'early_close_code': early_close['code'],
+                'a_seq': a_arrival['ticket']['arrival_seq'],
+                'arrival_order': [entry['ticket'] for entry in sheet['arrivals']],
+                'clearance_basis': sheet['clearance'],
+                'positions': sheet['positions'],
+                'fixed': fetched == sheet,
+            }
+            expected = {
+                'waiting_state': 'waiting', 'granted_state': 'granted',
+                'granted_ticket': 'b1',
+                'early_positions': {'A': 'a', 'B': 'b'},
+                'early_pending': ['a1', 'b1'], 'early_arrival_count': 0,
+                'field_passage_state': 'granted',
+                'field_step': {'car': 'B', 'lane': 'B-P', 'source': 'b', 'destination': 'h'},
+                'page_shows_step': True, 'b_seq': 1,
+                'settled_passage_outcome': 'arrived', 'settled_page_only_outcome': True,
+                'early_close_code': 'pending_tickets', 'a_seq': 2,
+                'arrival_order': ['b1', 'a1'],
+                'clearance_basis': [{'a_ticket': 'a1', 'b_ticket': 'b1',
+                                     'clear_event': 'c1', 'waive_event': 'w1'}],
+                'positions': {'A': 'g', 'B': 'h'}, 'fixed': True,
+            }
+            if actual != expected:
+                raise RuntimeError(f'清口试办演示与约定不符：{actual!r}，期望 {expected!r}')
+            event = {
+                'case_id': 'clearance-demo',
+                'input': {'trial': trial, 'events': [('c1', 'clear'), ('w1', 'waive')]},
+                'expected': expected, 'actual': actual,
+                'code_paths': ['clearance/store.py', 'dispatch/issuance.py',
+                               'web/requests.py', 'closeout/ledger.py'],
+                'oracle': 'c1+w1 同单成立只提前放行 b1：A 仍在 a、a1 未结清、实走为零；'
+                          '实到顺序 b1(seq1)、a1(seq2)，清单另列 c1/w1 依据。',
+            }
+            print('POINTWISE_SCENARIO ' + json.dumps(event, ensure_ascii=False, sort_keys=True))
+        finally:
+            hall_server.shutdown()
+            hall_worker.join()
+            field_server.shutdown()
+            field_worker.join()
+
+
 def _demo() -> None:
     path = Path(__file__).resolve().parents[1] / 'samples' / 'workshop.json'
     sample = json.loads(path.read_text(encoding='utf-8'))['crossing']
@@ -186,19 +309,24 @@ def _demo() -> None:
             finally:
                 server.shutdown()
                 worker.join()
+    _demo_clearance()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description='榆桥社区巡展布景台')
     parser.add_argument('--db', type=Path, default=Path('workshop.sqlite3'))
     parser.add_argument('--port', type=int, default=8000)
+    parser.add_argument('--role', choices=('hall', 'field'), default='hall',
+                        help='hall=馆台（默认，含全部既有接口）；field=现场清口工作台。')
+    parser.add_argument('--field-url', default=None,
+                        help='馆台连接现场工作台的环回地址，如 http://127.0.0.1:8001。')
     parser.add_argument('--demo', action='store_true')
     args = parser.parse_args()
     if args.demo:
         _demo()
         return
-    with serve(args.db, args.port) as server:
-        print(f'布景台 http://127.0.0.1:{server.server_port}/', flush=True)
+    with serve(args.db, args.port, role=args.role, field_url=args.field_url) as server:
+        print(f'布景台[{args.role}] http://127.0.0.1:{server.server_port}/', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -92,3 +92,15 @@ class IssueRegister:
             WHERE batch = ? AND outcome = 'arrived' ORDER BY arrival_seq
         ''', (batch,))
         return tuple(_ticket(row) for row in rows)
+
+    def first_ticket_number(self, batch: int, car: str) -> str | None:
+        """Return the first issued original number for a car in this batch.
+
+        Insertion order follows the rowid of the rowid-backed primary key table;
+        the trial clearance case is bound to A's first ticket only.
+        """
+        row = self.db.execute(
+            'SELECT number FROM issued_moves WHERE batch = ? AND car = ? ORDER BY rowid LIMIT 1',
+            (batch, car),
+        ).fetchone()
+        return row[0] if row is not None else None

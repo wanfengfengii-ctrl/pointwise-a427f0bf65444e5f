@@ -20,6 +20,7 @@ def _settled_result(ticket: IssuedMove) -> ArrivalResult:
 
 def arrive(
     db: sqlite3.Connection, number: str, outcome: str, batch_id: int | None = None,
+    clearance_guard: dict | None = None,
 ) -> ArrivalResult:
     if outcome not in ('arrived', 'released'):
         return ArrivalResult('invalid_outcome', '请选择已到位或放弃。')
@@ -37,6 +38,13 @@ def arrive(
 
             positions = PositionStore(db)
             if outcome == 'arrived':
+                if clearance_guard and clearance_guard.get('turn_event'):
+                    return ArrivalResult(
+                        'turn_return_required',
+                        f'A 试办首单 {ticket.number} 已受理折返决定'
+                        f'（现场事件 {clearance_guard["turn_event"]}）：'
+                        '只能在车辆实返起位后报 released 结清，不能用 arrived 提前结清。',
+                    )
                 positions.apply_arrival(ticket.batch, ticket.step)
                 bay = ticket.step.destination
             else:

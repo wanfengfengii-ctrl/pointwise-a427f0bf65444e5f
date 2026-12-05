@@ -1,8 +1,9 @@
 import sqlite3
 from dataclasses import dataclass
 
+from clearance.store import ClearanceStore
 from closeout.eligibility import Eligibility, check_close_eligibility
-from closeout.ledger import HandoverSheet, SheetLedger, build_sheet
+from closeout.ledger import ClearanceBasis, HandoverSheet, SheetLedger, build_sheet
 from dispatch.register import IssueRegister
 from planning.batches import BatchStore
 
@@ -30,7 +31,9 @@ def close(db: sqlite3.Connection, batch_id: int) -> CloseResult:
         if eligibility.differences:
             return CloseResult('off_target', '仍有车辆未确认到达目标。', eligibility)
         arrivals = IssueRegister(db).list_arrivals(batch_id)
-        sheet = build_sheet(batch, eligibility.positions, arrivals)
+        basis_rows = ClearanceStore(db).list_grants_for_batch(batch_id)
+        clearance = tuple(ClearanceBasis(**row) for row in basis_rows)
+        sheet = build_sheet(batch, eligibility.positions, arrivals, clearance)
         ledger.insert_sheet(sheet)
         batches.mark_closed(batch_id)
         return CloseResult('closed', '本批已交场并固定清单。', sheet=sheet)

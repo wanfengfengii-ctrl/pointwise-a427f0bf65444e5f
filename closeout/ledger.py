@@ -17,6 +17,14 @@ class ArrivalEntry:
 
 
 @dataclass(frozen=True)
+class ClearanceBasis:
+    a_ticket: str
+    b_ticket: str
+    clear_event: str
+    waive_event: str
+
+
+@dataclass(frozen=True)
 class HandoverSheet:
     number: str
     batch: int
@@ -24,6 +32,7 @@ class HandoverSheet:
     goals: tuple[tuple[str, str], ...]
     positions: tuple[tuple[str, str], ...]
     arrivals: tuple[ArrivalEntry, ...]
+    clearance: tuple[ClearanceBasis, ...] = ()
 
 
 def sheet_payload(sheet: HandoverSheet) -> dict:
@@ -34,6 +43,7 @@ def sheet_payload(sheet: HandoverSheet) -> dict:
         'goals': dict(sheet.goals),
         'positions': dict(sheet.positions),
         'arrivals': [asdict(entry) for entry in sheet.arrivals],
+        'clearance': [asdict(entry) for entry in sheet.clearance],
     }
 
 
@@ -42,11 +52,13 @@ def _from_snapshot(snapshot: str) -> HandoverSheet:
     return HandoverSheet(
         body['number'], body['batch'], body['revision'], tuple(body['goals'].items()),
         tuple(body['positions'].items()), tuple(ArrivalEntry(**entry) for entry in body['arrivals']),
+        tuple(ClearanceBasis(**entry) for entry in body.get('clearance', ())),
     )
 
 
 def build_sheet(
     batch: Batch, positions: dict[str, str], arrivals: tuple[IssuedMove, ...],
+    clearance: tuple[ClearanceBasis, ...] = (),
 ) -> HandoverSheet:
     entries = tuple(
         ArrivalEntry(move.arrival_seq, move.number, move.step.car, move.step.lane,
@@ -54,7 +66,8 @@ def build_sheet(
         for move in arrivals
     )
     return HandoverSheet(f'S-{batch.number}', batch.number, batch.revision,
-                         tuple(batch.goals.items()), tuple(sorted(positions.items())), entries)
+                         tuple(batch.goals.items()), tuple(sorted(positions.items())), entries,
+                         tuple(clearance))
 
 
 def init_sheet_schema(db: sqlite3.Connection) -> None:
