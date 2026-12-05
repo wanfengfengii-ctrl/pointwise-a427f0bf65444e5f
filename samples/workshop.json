@@ -1,0 +1,47 @@
+{
+  "crossing": {
+    "floor": {
+      "bays": ["a", "b", "x", "y", "r", "z"],
+      "areas": ["P", "Q"],
+      "lanes": [
+        {"id": "A-P", "source": "a", "destination": "x", "areas": ["P"], "cars": ["A"]},
+        {"id": "A-back", "source": "x", "destination": "a", "cars": ["A"]},
+        {"id": "A-strand", "source": "a", "destination": "z", "cars": ["A"]},
+        {"id": "A-via-b", "source": "a", "destination": "x", "bays": ["b"], "cars": ["A"]},
+        {"id": "B-P", "source": "b", "destination": "y", "areas": ["P"], "cars": ["B"]},
+        {"id": "B-Q", "source": "b", "destination": "r", "areas": ["Q"], "cars": ["B"]},
+        {"id": "B-r-y", "source": "r", "destination": "y", "cars": ["B"]}
+      ]
+    },
+    "cars": [{"car": "A", "start": "a", "goal": "x"}, {"car": "B", "start": "b", "goal": "y"}]
+  },
+  "detour": {
+    "floor": {
+      "bays": ["a", "b", "X", "Y", "W", "TA", "TB"],
+      "areas": [],
+      "lanes": [
+        {"id": "A-in", "source": "a", "destination": "X", "cars": ["A"]},
+        {"id": "A-out", "source": "X", "destination": "Y", "cars": ["A"]},
+        {"id": "A-finish", "source": "Y", "destination": "TA", "cars": ["A"]},
+        {"id": "B-in", "source": "b", "destination": "Y", "cars": ["B"]},
+        {"id": "B-around", "source": "b", "destination": "W", "cars": ["B"]},
+        {"id": "B-join", "source": "W", "destination": "Y", "cars": ["B"]},
+        {"id": "B-out", "source": "Y", "destination": "X", "cars": ["B"]},
+        {"id": "B-finish", "source": "X", "destination": "TB", "cars": ["B"]}
+      ]
+    },
+    "cars": [{"car": "A", "start": "a", "goal": "TA"}, {"car": "B", "start": "b", "goal": "TB"}]
+  },
+  "independent": {
+    "floor": {
+      "bays": ["a", "b", "x", "y"],
+      "areas": [],
+      "lanes": [
+        {"id": "A-go", "source": "a", "destination": "x", "cars": ["A"]},
+        {"id": "A-return", "source": "x", "destination": "a", "cars": ["A"]},
+        {"id": "B-go", "source": "b", "destination": "y", "cars": ["B"]}
+      ]
+    },
+    "cars": [{"car": "A", "start": "a", "goal": "x"}, {"car": "B", "start": "b", "goal": "y"}]
+  }
+}
